@@ -417,6 +417,29 @@ func (c *core) uplinkLoop() {
 	}
 }
 
+// withSpareCreds is what gets written back to the cred cache: the creds this run
+// used, plus any still-valid cached ones it did not need (index >= used). Without
+// it, a run with fewer mints (e.g. a plain-Hysteria2 profile, which always uses
+// one) overwrote the cache with just those, and going back to more mints had to
+// mint - a new MAX conference each - for creds that were still good. The extras
+// are not opened, so they cost nothing at MAX.
+func withSpareCreds(usable, cached []*maxproto.Creds, used int) []*maxproto.Creds {
+	if used < 0 || used >= len(cached) {
+		return usable
+	}
+	seen := make(map[string]bool, len(usable))
+	for _, u := range usable {
+		seen[u.Credential] = true
+	}
+	out := append([]*maxproto.Creds(nil), usable...)
+	for _, sp := range cached[used:] {
+		if sp != nil && !seen[sp.Credential] {
+			out = append(out, sp)
+		}
+	}
+	return out
+}
+
 func (c *core) buildPool(freshMint bool) time.Time {
 	if !c.buildMu.TryLock() {
 		return time.Time{}
@@ -519,7 +542,7 @@ func (c *core) buildPool(freshMint bool) time.Time {
 					}
 				}
 			}
-			maxproto.SaveCachedCreds(c.credCacheDir, key, usable)
+			maxproto.SaveCachedCreds(c.credCacheDir, key, withSpareCreds(usable, cached, c.nMints))
 			allCreds = append(allCreds, usable...)
 		}
 	} else {
@@ -596,7 +619,7 @@ func (c *core) buildPool(freshMint bool) time.Time {
 					}
 				}
 			}
-			maxproto.SaveCachedCreds(c.cfg.CredCacheDir, acfg.Token, usable)
+			maxproto.SaveCachedCreds(c.cfg.CredCacheDir, acfg.Token, withSpareCreds(usable, cached, c.nMints))
 			allCreds = append(allCreds, usable...)
 		}
 	}
