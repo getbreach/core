@@ -124,8 +124,23 @@ func (g *clientGroup) pick() *peer {
 		return nil
 	}
 	g.rr++
-	return g.peers[(g.rr/stripeChunk)%len(g.peers)]
+	n := len(g.peers)
+	start := (g.rr / stripeChunk) % n
+	// Route around allocations the client has stopped talking to. Its keepalive
+	// arrives ~20 times a second, so >peerSkipAfter of silence means that path is
+	// dead; sending downstream into it loses 1/N of the download until the 30s
+	// prune. Falls back to the plain choice when everything looks dead.
+	cut := time.Now().Add(-peerSkipAfter).UnixNano()
+	for k := 0; k < n; k++ {
+		if p := g.peers[(start+k)%n]; p.seen.Load() >= cut {
+			return p
+		}
+	}
+	return g.peers[start]
 }
+
+// peerSkipAfter is how long a peer may be silent before downstream skips it.
+const peerSkipAfter = 2 * time.Second
 
 func (g *clientGroup) pruneLive(cut int64) int {
 	g.mu.Lock()

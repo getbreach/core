@@ -251,6 +251,13 @@ type tunnelDiag struct {
 	LastError         string       `json:"lastError"`
 	Streams           []streamDiag `json:"streams"`
 	Events            []diagEvent  `json:"events"`
+	// TURN wire counters (process-wide): datagrams written, write errors, the
+	// largest ChannelData payload sent and how many exceeded 1280 bytes. Lets a
+	// size-cliff hypothesis be checked on a real run instead of assumed.
+	TurnSent     int64 `json:"turnSent"`
+	TurnSendErr  int64 `json:"turnSendErr"`
+	TurnMaxSend  int64 `json:"turnMaxSend"`
+	TurnBigSends int64 `json:"turnBigSends"`
 }
 
 type streamDiag struct {
@@ -312,6 +319,10 @@ func (t *Tunnel) Diag() string {
 		LastError:         le,
 		Streams:           sd,
 		Events:            core.diag.snapshot(),
+		TurnSent:          turn.SentPackets.Load(),
+		TurnSendErr:       turn.SendErrors.Load(),
+		TurnMaxSend:       turn.MaxSendSize.Load(),
+		TurnBigSends:      turn.BigSends.Load(),
 	}
 	b, err := json.Marshal(out)
 	if err != nil {

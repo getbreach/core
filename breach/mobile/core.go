@@ -102,12 +102,14 @@ type replenishResult struct {
 // protocols (Hysteria2) punish it harder still. A burst per relay keeps each
 // flow near-ordered while load stays spread; a full sweep of the pool stays
 // inside WireGuard's replay window.
-const stripeChunk = 16
+const defaultStripeChunk = 16
 
 type pool struct {
 	mu      sync.RWMutex
 	streams []*stream
 	rr      uint64
+	// chunk is the burst length per allocation; 0 means defaultStripeChunk.
+	chunk uint64
 }
 
 func (p *pool) set(s []*stream) []*stream {
@@ -133,7 +135,25 @@ func (p *pool) pick() *stream {
 	i := atomic.AddUint64(&p.rr, 1)
 	// Divide BEFORE narrowing: on a 32-bit int, converting the raw counter first
 	// wraps negative after tens of billions of packets and panics. Kept in uint64.
-	return p.streams[(i/stripeChunk)%uint64(len(p.streams))]
+	chunk := p.chunk
+	if chunk == 0 {
+		chunk = defaultStripeChunk
+	}
+	n := uint64(len(p.streams))
+	start := (i / chunk) % n
+	// Skip allocations that have gone quiet: the server's keepalive arrives ~20
+	// times a second, so silence for pickSkipAfter means the relay path is dead
+	// in at least the return direction. Without this 1/N of the uplink is
+	// black-holed until healthLoop drops the stream (12s). If every stream looks
+	// dead, fall back to the plain choice rather than send nothing.
+	now := time.Now()
+	for k := uint64(0); k < n; k++ {
+		s := p.streams[(start+k)%n]
+		if s.usable(now) {
+			return s
+		}
+	}
+	return p.streams[start]
 }
 
 func (p *pool) add(s *stream) {
@@ -219,6 +239,18 @@ func clampKeepalive(ms int) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
+// clampStripe turns the config stripe value into a burst length: 0 (unset) keeps
+// the default, otherwise [1,128]. 1 = per-packet striping (most reordering).
+func clampStripe(n int) uint64 {
+	if n <= 0 {
+		return defaultStripeChunk
+	}
+	if n > 128 {
+		n = 128
+	}
+	return uint64(n)
+}
+
 func newCore(cfg *maxproto.Config, peer *net.UDPAddr) *core {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &core{cfg: cfg, peer: peer, p: &pool{}, ctx: ctx, cancel: cancel, reconcile: make(chan struct{}, 1)}
@@ -231,6 +263,7 @@ func newCore(cfg *maxproto.Config, peer *net.UDPAddr) *core {
 		c.nMints = 1
 	}
 	c.ka = clampKeepalive(cfg.KeepaliveMs)
+	c.p.chunk = clampStripe(cfg.Stripe)
 	c.providerName = "max"
 	c.turnTransport = cfg.TurnTransport
 	rand.Read(c.clientID[:])
@@ -791,6 +824,20 @@ func (s *stream) staleDeadline() time.Time {
 		return time.Unix(0, lastRx).Add(12 * time.Second)
 	}
 	return s.createdAt.Add(15 * time.Second)
+}
+
+// pickSkipAfter is how long a stream may be silent before pick() routes around
+// it. Far below staleDeadline's 12s (which decides teardown); this only decides
+// where NEW packets go, so it is cheap to be wrong in either direction.
+const pickSkipAfter = 2 * time.Second
+
+// usable reports whether pick() should still send on s: it has heard from the
+// server within pickSkipAfter, or it is new enough that it has not had a chance.
+func (s *stream) usable(now time.Time) bool {
+	if lastRx := s.lastRx.Load(); lastRx > 0 {
+		return now.Sub(time.Unix(0, lastRx)) < pickSkipAfter
+	}
+	return now.Sub(s.createdAt) < 15*time.Second
 }
 
 func (s *stream) isStale(now time.Time) bool {

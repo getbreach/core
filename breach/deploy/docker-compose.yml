@@ -43,6 +43,10 @@ services:
       HY2_SNI: ${HY2_SNI:-www.bing.com}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       KEEPALIVE_MS: ${KEEPALIVE_MS:-50}
+      # Downstream packets sent down one allocation before the round-robin advances
+      # (entrypoint.sh -> breach-server -stripe). Larger values keep a flow on one
+      # relay longer, which reduces reordering between relays of different latency.
+      STRIPE: ${STRIPE:-16}
       # Advertised to clients. Empty -> autodetected via api.ipify.org at first
       # boot and frozen in the volume's `meta`.
       PUBLIC_ENDPOINT: ${PUBLIC_ENDPOINT:-}

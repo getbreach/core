@@ -102,6 +102,12 @@ type Config struct {
 	// 0 = default (50). Clamped to [20,500] by the core.
 	KeepaliveMs int `json:"keepaliveMs"`
 
+	// Stripe is how many consecutive packets ride one allocation before the
+	// round-robin advances (0 = default 16, clamped to [1,128]). Lower spreads
+	// bursts (smoother per-allocation rate) but reorders more; higher is the
+	// opposite. Tune with the per-stream tx/rx counters in Diag.
+	Stripe int `json:"stripe,omitempty"`
+
 	// Optional: directory to cache minted TURN creds per account. When set, a
 	// reconnect within the ~8h cred TTL reuses cached creds instead of minting
 	// (no MAX group-call/conference). Empty = always mint.
@@ -174,18 +180,17 @@ func ParseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if c.Host == "" {
-		// api2 is the current MAX API endpoint. Its chain terminates in the
-		// Минцифры root, which no OS trusts by default — Dial adds the bundled
-		// anchors for exactly this reason.
+		// api.oneme.ru is the endpoint kolibri-sdk uses for Android 26.45.0. A
+		// config may still name api2.oneme.ru (Минцифры chain); Dial adds the
+		// bundled anchors for exactly that case.
 		c.Host = DefaultHost
 	}
 	if c.Port == 0 {
 		c.Port = 443
 	}
-	// Defaults match the ru.oneme.app 26.23.2 calls SDK, extracted from the APK
-	// (ru.ok.android.externcalls.sdk): sdkVersion is ConversationFactory.SDK_VERSION,
-	// clientAppKey is the literal in the InternalParamsDto builder, capabilities is
-	// the hexCapability bitmask the current client sends (matches Komet). They ride
+	// Defaults match the ru.oneme.app 26.45.0 calls SDK as kolibri-sdk sends it
+	// (calls/mod.rs client_params): sdkVersion 0.4.4.1, the clientAppKey literal,
+	// and the 0x3c03f capability bitmask of the current client. They ride
 	// in internalParams on the mint request, so keep them consistent with the
 	// spoofed userAgent version — see fingerprint.go for the same reasoning.
 	if c.SdkVersion == "" {
