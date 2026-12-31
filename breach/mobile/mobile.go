@@ -120,9 +120,9 @@ func startMAX(configJSON string, p Protector, logf func(string), l Logger) (*Tun
 	if wgListen == "" {
 		wgListen = "127.0.0.1:51821"
 	}
-	peer, err := net.ResolveUDPAddr("udp", server)
+	peer, err := resolvePeer(server, mc.DNS, p, logf)
 	if err != nil {
-		return nil, fmt.Errorf("resolve server %s: %w", server, err)
+		return nil, err
 	}
 	logf(fmt.Sprintf("transport starting: provider=max server=%s mouth=%s streams=%d mints=%d mintMode=%s",
 		server, wgListen, mc.Streams, mc.Mints, mc.MintMode))
@@ -159,9 +159,9 @@ func startWB(configJSON string, p Protector, logf func(string), l Logger) (*Tunn
 	if wgListen == "" {
 		wgListen = "127.0.0.1:51821"
 	}
-	peer, err := net.ResolveUDPAddr("udp", wc.Server)
+	peer, err := resolvePeer(wc.Server, wc.DNS, p, logf)
 	if err != nil {
-		return nil, fmt.Errorf("resolve server %s: %w", wc.Server, err)
+		return nil, err
 	}
 	m, err := wbproto.NewMinter(wc.WBSession, wc.WBChat, wc.WBCallee, wc.WBCallType, wc.Transport)
 	if err != nil {
@@ -171,6 +171,51 @@ func startWB(configJSON string, p Protector, logf func(string), l Logger) (*Tunn
 		wc.Server, wgListen, wc.Streams, wc.Mints, wc.WBChat))
 	co := newCoreWB([]provider.Minter{m}, peer, wc.Streams, wc.Mints, wc.KeepaliveMs, wc.Transport, wc.CredCache)
 	return launch(co, wgListen, wc.DNS, p, logf, l)
+}
+
+// resolvePeer turns the configured "host:port" into a UDP address. A literal IP
+// needs no lookup. A hostname (e.g. a plain Hysteria2 server given as a domain)
+// is looked up through dns over a PROTECTED socket: this runs before launch
+// installs its resolver hooks, and Android has no resolv.conf for the system
+// path to fall back on. IPv4 is preferred, as the TURN relays are IPv4.
+func resolvePeer(server, dns string, p Protector, logf func(string)) (*net.UDPAddr, error) {
+	host, port, err := net.SplitHostPort(server)
+	if err != nil {
+		return nil, fmt.Errorf("server %q: %w", server, err)
+	}
+	if net.ParseIP(host) != nil {
+		return net.ResolveUDPAddr("udp", server)
+	}
+	if dns == "" {
+		dns = "77.88.8.8:53"
+	}
+	ctrl := protectControl(p, logf)
+	r := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			d := net.Dialer{Timeout: 8 * time.Second, Control: ctrl}
+			return d.DialContext(ctx, "udp", dns)
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	ips, err := r.LookupIPAddr(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return nil, fmt.Errorf("resolve server %s via %s: %v", host, dns, err)
+	}
+	pick := ips[0].IP
+	for _, a := range ips {
+		if a.IP.To4() != nil {
+			pick = a.IP
+			break
+		}
+	}
+	pn, err := net.LookupPort("udp", port)
+	if err != nil {
+		return nil, fmt.Errorf("server port %q: %w", port, err)
+	}
+	logf(fmt.Sprintf("resolved %s -> %s", host, pick))
+	return &net.UDPAddr{IP: pick, Port: pn}, nil
 }
 
 // launch installs the socket-protect + DNS hooks, starts the core (blocks until
