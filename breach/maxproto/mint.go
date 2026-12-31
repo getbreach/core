@@ -108,6 +108,12 @@ type Config struct {
 	// opposite. Tune with the per-stream tx/rx counters in Diag.
 	Stripe int `json:"stripe,omitempty"`
 
+	// Raw runs the tunnel against an ordinary UDP server (e.g. a stock Hysteria2
+	// endpoint) instead of a breach exit: one allocation, the inner datagrams go
+	// out as bare TURN ChannelData, with no DTLS-SRTP wrapper, no client id, no
+	// striping and no media keepalive. Server is then the real peer.
+	Raw bool `json:"raw,omitempty"`
+
 	// Optional: directory to cache minted TURN creds per account. When set, a
 	// reconnect within the ~8h cred TTL reuses cached creds instead of minting
 	// (no MAX group-call/conference). Empty = always mint.

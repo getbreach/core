@@ -80,9 +80,10 @@ func ftErrorAttr(code int) []byte {
 }
 
 type fakeTurn struct {
-	client *net.UDPConn
-	toPeer *net.UDPConn
-	peer   *net.UDPAddr
+	client   *net.UDPConn
+	toPeer   *net.UDPConn
+	peer     *net.UDPAddr
+	peerConn *net.UDPConn
 
 	mu         sync.Mutex
 	channel    uint16
@@ -92,7 +93,12 @@ type fakeTurn struct {
 	refreshCode  atomic.Int32 // STUN error code to return on Refresh; 0 = success
 }
 
-func newFakeTurn(t *testing.T) *fakeTurn {
+func newFakeTurn(t *testing.T) *fakeTurn { return newFakeTurnOpt(t, true) }
+
+// newFakeTurnRaw leaves the peer socket to the test (no DTLS server on it).
+func newFakeTurnRaw(t *testing.T) *fakeTurn { return newFakeTurnOpt(t, false) }
+
+func newFakeTurnOpt(t *testing.T, withMedia bool) *fakeTurn {
 	t.Helper()
 	loop := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
 	client, err := net.ListenUDP("udp", loop)
@@ -108,7 +114,7 @@ func newFakeTurn(t *testing.T) *fakeTurn {
 		t.Fatalf("dial peer socket: %v", err)
 	}
 
-	f := &fakeTurn{client: client, toPeer: toPeer, peer: peerConn.LocalAddr().(*net.UDPAddr)}
+	f := &fakeTurn{client: client, toPeer: toPeer, peer: peerConn.LocalAddr().(*net.UDPAddr), peerConn: peerConn}
 	t.Cleanup(func() {
 		client.Close()
 		toPeer.Close()
@@ -117,7 +123,9 @@ func newFakeTurn(t *testing.T) *fakeTurn {
 
 	go f.serveControl()
 	go f.relayFromPeer()
-	go media.Server(peerConn) //nolint:errcheck // best-effort: test teardown races the handshake
+	if withMedia {
+		go media.Server(peerConn) //nolint:errcheck // best-effort: test teardown races the handshake
+	}
 
 	return f
 }

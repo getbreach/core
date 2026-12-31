@@ -27,7 +27,8 @@ const diagEventLimit = 64
 
 type stream struct {
 	a            *turn.Alloc
-	sess         *media.Session
+	sess         *media.Session // nil in raw mode
+	raw          bool
 	refreshFails int
 	createdAt    time.Time
 	lastRx       atomic.Int64
@@ -190,6 +191,7 @@ type core struct {
 	credCacheDir  string            // wb mode: MAX reads this from cfg instead
 	turnTransport string            // default client<->relay transport; creds.Transport wins
 	peer          *net.UDPAddr
+	raw           bool // bare ChannelData to a stock UDP server; see maxproto.Config.Raw
 	nStreams      int
 	nMints        int
 	ka            time.Duration
@@ -261,6 +263,11 @@ func newCore(cfg *maxproto.Config, peer *net.UDPAddr) *core {
 	c.nMints = cfg.Mints
 	if c.nMints <= 0 {
 		c.nMints = 1
+	}
+	if cfg.Raw {
+		// One allocation: a second one would reach the server from another source
+		// port, i.e. as a separate QUIC connection, and nothing would merge them.
+		c.raw, c.nStreams, c.nMints = true, 1, 1
 	}
 	c.ka = clampKeepalive(cfg.KeepaliveMs)
 	c.p.chunk = clampStripe(cfg.Stripe)
@@ -387,7 +394,14 @@ func (c *core) uplinkLoop() {
 			}
 		}
 		c.wgClient.Store(src)
-		if s := c.p.pick(); s != nil {
+		if s := c.p.pick(); s != nil && s.raw {
+			if s.a.Send(buf[:n]) == nil {
+				c.upPackets.Add(1)
+				c.upBytes.Add(int64(n))
+				s.txPackets.Add(1)
+				s.txBytes.Add(int64(n))
+			}
+		} else if s != nil {
 			msg := make([]byte, len(c.clientID)+n)
 			copy(msg, c.clientID[:])
 			copy(msg[len(c.clientID):], buf[:n])
@@ -634,6 +648,11 @@ func (c *core) openOne(creds *maxproto.Creds, i int) (*stream, error) {
 		c.setErr("alloc (%s): %v", host, err)
 		return nil, err
 	}
+	if c.raw {
+		s := &stream{a: a, raw: true, createdAt: time.Now(), done: make(chan struct{})}
+		s.lastRx.Store(time.Now().UnixNano())
+		return s, nil
+	}
 	sess, err := media.Client(a.NetConn())
 	if err != nil {
 		c.setErr("dtls (%s): %v", host, err)
@@ -646,6 +665,9 @@ func (c *core) openOne(creds *maxproto.Creds, i int) (*stream, error) {
 // activate wires a live stream's reader + keepalive goroutines.
 func (c *core) activate(s *stream) {
 	c.startReader(s)
+	if s.raw {
+		return // QUIC keeps its own idle timer; TURN refresh runs in turnKeepaliveLoop
+	}
 	c.wg.Add(1)
 	go c.keepalive(s)
 }
@@ -786,6 +808,17 @@ func (c *core) startReader(s *stream) {
 	go func() {
 		defer c.wg.Done()
 		for raw := range s.a.In() {
+			if s.raw {
+				s.lastRx.Store(time.Now().UnixNano())
+				c.downData.Add(1)
+				c.downBytes.Add(int64(len(raw)))
+				s.rxPackets.Add(1)
+				s.rxBytes.Add(int64(len(raw)))
+				if cl := c.wgClient.Load(); cl != nil {
+					c.wgConn.WriteToUDP(raw, cl)
+				}
+				continue
+			}
 			if !media.IsRTP(raw) {
 				continue
 			}
@@ -820,6 +853,9 @@ func (c *core) startReader(s *stream) {
 // confirmed-received packet, or 15s after creation if it has never received one
 // (giving a fresh allocation slightly longer to complete its first round-trip).
 func (s *stream) staleDeadline() time.Time {
+	if s.raw {
+		return time.Now().Add(24 * time.Hour) // no peer heartbeat to judge by
+	}
 	if lastRx := s.lastRx.Load(); lastRx > 0 {
 		return time.Unix(0, lastRx).Add(12 * time.Second)
 	}
@@ -834,6 +870,9 @@ const pickSkipAfter = 2 * time.Second
 // usable reports whether pick() should still send on s: it has heard from the
 // server within pickSkipAfter, or it is new enough that it has not had a chance.
 func (s *stream) usable(now time.Time) bool {
+	if s.raw {
+		return true
+	}
 	if lastRx := s.lastRx.Load(); lastRx > 0 {
 		return now.Sub(time.Unix(0, lastRx)) < pickSkipAfter
 	}
@@ -867,7 +906,7 @@ func (c *core) updateHealthyCount() {
 	cutoff := time.Now().Add(-8 * time.Second).UnixNano()
 	var healthy int64
 	for _, s := range c.p.snapshot() {
-		if s.lastRx.Load() >= cutoff {
+		if s.raw || s.lastRx.Load() >= cutoff {
 			healthy++
 		}
 	}
