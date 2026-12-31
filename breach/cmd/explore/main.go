@@ -33,7 +33,7 @@ func main() {
 	}
 	if _, err := c.Request(19, map[string]any{
 		"token": cfg.Token, "interactive": false,
-		"exp": map[string]any{"chatsCountGroups": []byte{0x0b, 0x32}}, "presenceSync": 0,
+		"exp": map[string]any{}, "presenceSync": -1,
 	}); err != nil {
 		log.Fatalf("login: %v", err)
 	}

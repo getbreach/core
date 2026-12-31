@@ -19,22 +19,26 @@ import (
 // elsewhere. The LOGIN token from step 18 is long-lived: mint it once, then the
 // tunnel keeps re-minting TURN credentials with it on its own.
 
-// DefaultHost is the MAX API endpoint. Its certificate chain terminates in the
-// Минцифры root rather than a publicly trusted CA, so reaching it depends on
-// the anchors bundled in mincifry.go.
-const DefaultHost = "api2.oneme.ru"
-
-// Calls-SDK identity sent in internalParams on every mint, extracted from
-// ru.oneme.app 26.23.2 (ru.ok.android.externcalls.sdk):
+// DefaultHost is the MAX API endpoint.
 //
-//	DefaultSdkVersion   = ConversationFactory.SDK_VERSION
-//	DefaultClientAppKey = the literal in the InternalParamsDto builder (s68)
-//	DefaultCapabilities = hexCapability, the bitmask the current client sends
-//	                      (0x3c02f; matches Komet's live reimplementation)
+// api.oneme.ru is what kolibri-sdk dials for the Android 26.45.0 profile; it
+// serves a publicly trusted certificate, so it needs no extra anchors. The old
+// api2.oneme.ru (Минцифры chain) resolves to the same addresses and still works
+// as an explicit Config.Host override — Dial keeps the bundled anchors for it.
+const DefaultHost = "api.oneme.ru"
+
+// Calls-SDK identity sent in internalParams on every mint. Values follow
+// kolibri-sdk (calls/mod.rs, client_params) for ru.oneme.app 26.45.0:
+//
+//	DefaultSdkVersion   = calls SDK version the official client reports
+//	DefaultClientAppKey = the literal in the InternalParamsDto builder
+//	DefaultCapabilities = hexCapability, the bitmask the official client sends
+//	                      for group calls (0x3c03f). The server rejects a
+//	                      reduced mask in call signaling.
 const (
-	DefaultSdkVersion   = "0.2.1.3"
+	DefaultSdkVersion   = "0.4.4.1"
 	DefaultClientAppKey = "CGPGAGLGDIHBABABA"
-	DefaultCapabilities = "3c02f"
+	DefaultCapabilities = "3c03f"
 )
 
 const (
@@ -95,15 +99,13 @@ func AuthRequest(c *Client, cfg *Config, callsSeed int64, phone string) (string,
 	if len(phone) < 6 {
 		return "", fmt.Errorf("phone %q looks too short", phone)
 	}
-	language := cfg.UserAgent.Locale
-	if language == "" {
-		language = "ru"
-	}
+	// Body is exactly what kolibri-sdk sends for Android 26.45.0: phone, type and
+	// the fingerprint. The older client also sent `language`; the current one
+	// does not.
 	pkt, err := c.Request(opAuthRequest, map[string]any{
-		"phone":    phone,
-		"type":     "START_AUTH",
-		"language": language,
-		"mode":     fingerprintFor(cfg, callsSeed),
+		"phone": phone,
+		"type":  "START_AUTH",
+		"mode":  fingerprintFor(cfg, callsSeed),
 	})
 	if err != nil {
 		return "", fmt.Errorf("authRequest: %w", err)
@@ -262,12 +264,14 @@ func extractAccountID(m map[string]any) int64 {
 // fall back to a different build, and a fingerprint contradicting the announced
 // version is worse than none).
 func Login(c *Client, cfg *Config, callsSeed int64) error {
+	// Same fields as kolibri-sdk's Android 26.45.0 login. The sync markers
+	// (chatsSync, contactsSync, ...) are only sent when they are positive, and a
+	// fresh session has none, so they are omitted; `exp` is an empty map.
 	payload := map[string]any{
 		"token":        cfg.Token,
 		"interactive":  false,
-		"exp":          map[string]any{"chatsCountGroups": []byte{0x0b, 0x32}},
+		"exp":          map[string]any{},
 		"presenceSync": -1,
-		"chatsSync":    -1,
 	}
 	if cfg.sendFingerprint(callsSeed) {
 		payload["chatCacheFingerprint"] = fingerprintFor(cfg, callsSeed)

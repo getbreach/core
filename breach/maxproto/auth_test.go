@@ -135,8 +135,9 @@ func TestAuthRequestSendsFingerprintAndReturnsToken(t *testing.T) {
 	if sent["type"] != "START_AUTH" {
 		t.Errorf("type = %#v", sent["type"])
 	}
-	if sent["language"] != "ru" {
-		t.Errorf("language = %#v", sent["language"])
+	// 26.45.0 sends only phone, type and mode; the old `language` field is gone.
+	if _, has := sent["language"]; has {
+		t.Errorf("language = %#v, the 26.45.0 request does not send it", sent["language"])
 	}
 
 	mode, ok := sent["mode"].([]byte)
@@ -233,7 +234,7 @@ func TestAuthPropagatesServerError(t *testing.T) {
 
 // The default config announces a version in the digest table, so Login now
 // sends chatCacheFingerprint — the real client always does, and a live run
-// confirmed MAX accepts it. presenceSync/chatsSync match the real client too.
+// confirmed MAX accepts it. presenceSync matches the real client too.
 func TestLoginSendsFingerprintByDefault(t *testing.T) {
 	c, f := newFakeMAX(t, map[uint16]any{opLogin: map[string]any{}})
 	cfg := testConfig()
@@ -258,8 +259,12 @@ func TestLoginSendsFingerprintByDefault(t *testing.T) {
 	if sent["presenceSync"] != int8(-1) && toInt64(sent["presenceSync"]) != -1 {
 		t.Errorf("presenceSync = %#v, want -1", sent["presenceSync"])
 	}
-	if _, ok := sent["exp"].(map[string]any); !ok {
-		t.Errorf("exp = %#v", sent["exp"])
+	// Android 26.45.0 sends an empty `exp` and no sync markers on a fresh session.
+	if exp, ok := sent["exp"].(map[string]any); !ok || len(exp) != 0 {
+		t.Errorf("exp = %#v, want an empty map", sent["exp"])
+	}
+	if _, has := sent["chatsSync"]; has {
+		t.Errorf("chatsSync = %#v, a fresh login sends no sync markers", sent["chatsSync"])
 	}
 }
 
@@ -372,22 +377,23 @@ func TestNewAuthConfigNeedsNoToken(t *testing.T) {
 	}
 
 	id := Identity{DeviceID: "0011223344556677", InstanceID: "reused"}
-	reused, err := NewAuthConfig("api.oneme.ru", &id)
+	reused, err := NewAuthConfig("api2.oneme.ru", &id)
 	if err != nil {
 		t.Fatalf("NewAuthConfig: %v", err)
 	}
 	if reused.DeviceID != id.DeviceID || reused.InstanceID != id.InstanceID {
 		t.Errorf("supplied identity was not reused: %+v", reused)
 	}
-	if reused.Host != "api.oneme.ru" {
+	if reused.Host != "api2.oneme.ru" {
 		t.Errorf("host override ignored: %q", reused.Host)
 	}
 }
 
-// The default host moved to api2, which is exactly the host that does not
-// validate without the bundled anchors.
-func TestDefaultHostIsApi2(t *testing.T) {
-	if DefaultHost != "api2.oneme.ru" {
+// The default host is api.oneme.ru, the one kolibri-sdk dials for Android
+// 26.45.0; it validates against the system roots. api2.oneme.ru (the Минцифры
+// chain) stays reachable as an explicit override via the bundled anchors.
+func TestDefaultHostIsApi(t *testing.T) {
+	if DefaultHost != "api.oneme.ru" {
 		t.Errorf("DefaultHost = %q", DefaultHost)
 	}
 	cfg, err := ParseConfig([]byte(`{"token":"t","deviceId":"d"}`))
@@ -446,18 +452,18 @@ func TestMincifryBundleIsRootPlusSubCA(t *testing.T) {
 	}
 }
 
-// The calls-SDK defaults are extracted from ru.oneme.app 26.23.2's APK
-// (ru.ok.android.externcalls.sdk) and must match what the real client puts in
-// internalParams, so a minted allocation looks like it came from that build.
+// The calls-SDK defaults follow kolibri-sdk's client_params for ru.oneme.app
+// 26.45.0 and must match what the real client puts in internalParams, so a
+// minted allocation looks like it came from that build.
 func TestCallsSDKDefaults(t *testing.T) {
-	if DefaultSdkVersion != "0.2.1.3" {
-		t.Errorf("DefaultSdkVersion = %q, want 0.2.1.3 (APK ConversationFactory.SDK_VERSION)", DefaultSdkVersion)
+	if DefaultSdkVersion != "0.4.4.1" {
+		t.Errorf("DefaultSdkVersion = %q, want 0.4.4.1 (kolibri-sdk client_params)", DefaultSdkVersion)
 	}
 	if DefaultClientAppKey != "CGPGAGLGDIHBABABA" {
 		t.Errorf("DefaultClientAppKey = %q", DefaultClientAppKey)
 	}
-	if DefaultCapabilities != "3c02f" {
-		t.Errorf("DefaultCapabilities = %q, want 3c02f (hexCapability the client sends)", DefaultCapabilities)
+	if DefaultCapabilities != "3c03f" {
+		t.Errorf("DefaultCapabilities = %q, want 3c03f (hexCapability the client sends)", DefaultCapabilities)
 	}
 
 	// ParseConfig must fill exactly these when the config omits them.

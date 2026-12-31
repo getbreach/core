@@ -6,60 +6,54 @@ import (
 	"testing"
 )
 
-// Golden vectors pin the exact bytes so this port and kolibri-net cannot drift.
-// kolibri's own tests only assert length/determinism; these were derived
-// independently from the spec in kolibri-net/src/auth.rs and then confirmed
-// byte-for-byte against the Rust implementation.
+// Golden vectors pin the exact bytes of the 26.45.0 fingerprint so this port and
+// kolibri-sdk's profile::android_fingerprint cannot drift. They were computed
+// independently from the Rust implementation's spec (three SHA-256 over
+// digest || int64BE(seed) || utf8(deviceId), in signature / dex / native order)
+// with the build inputs of tests/fixtures/profiles/android-26.45.0-release.json.
 func TestFingerprintGoldenVectors(t *testing.T) {
 	def := DefaultDigests()
-	v7, ok := DigestsFor(DefaultAppVersion, "armeabi-v7a")
-	if !ok {
-		t.Fatal("armeabi-v7a missing from the default build")
-	}
 
 	cases := []struct {
 		name      string
-		digests   Digests
 		callsSeed int64
 		deviceID  string
 		want      string
 	}{
 		{
-			name: "default build, arm64-v8a", digests: def,
+			name:      "seed and device id",
 			callsSeed: 12345, deviceID: "dev-abc",
 			want: "df33c9ed0a449aade45c394bdbc8d9798679131a4061cee3e408748c1f163dd7" +
-				"a02a62847bef31d65a0c3e2afaf8bf5413e610a2a4369f55d2f36ef4beaf7251" +
-				"d782c62838abbba15db05ae5b029abc4f09d1ffd291243d526de8016f8440f64",
+				"ec5bebc1266f25f842ee7c012bf2ac6420c10e3e4f2d5872763b1ef34b9690ad" +
+				"f4a3e7f5d5a3004ab45ca347f37a4c18732c31c6d5e6086023deddcf972af385",
 		},
 		{
 			// Negative seed: the spec says int64 big-endian, so sign matters.
-			name: "negative calls seed", digests: def,
+			name:      "negative calls seed",
 			callsSeed: -1, deviceID: "dev",
 			want: "1ef2f74811d4ded6264c2a4ac49b5b639ceda212ba76b523c4448c739fe7660f" +
-				"9bd2ff07c3c978668450ef614d2d4938f80218abbe7e31e6ea2d64c3bb94d0dd" +
-				"7e843a076cc7644abbb444e8f854c51103d4bd47a1c28fb00825c37856011abc",
+				"685c82024d9f37a4cfcc4cfb2cd642a586466de541fa35556b1e838304ffc4fc" +
+				"d7107d373fd11bbb7137170fb793013a30d0ba9401194ec7e79f29446f691404",
 		},
 		{
-			name: "zero seed, empty device id", digests: def,
+			name:      "zero seed, empty device id",
 			callsSeed: 0, deviceID: "",
 			want: "ed2605a76aeb7a9a0bca2b794c1348a9da4377b33b97105e212256a8d7584eba" +
-				"7cc14a2209567878c1cd5dcf072239bc584bbb295887cb8bed8ff44f359ed1f3" +
-				"72af8852d87a2811130872496ca04a0945ef0f0bb06194f54927ccbc0baf45da",
+				"0dcf270d2f2aca4c00cab028e22aad66381e37af29074065e474e40ae913c4da" +
+				"14a306eb3043fad8d70eadb59ef88a45da3584d9e176eac21730f3938f84c768",
 		},
 		{
-			// Same build, different ABI: only the third block may change, since
-			// the .so digest is the only per-ABI input.
-			name: "default build, armeabi-v7a", digests: v7,
-			callsSeed: 12345, deviceID: "dev-abc",
-			want: "df33c9ed0a449aade45c394bdbc8d9798679131a4061cee3e408748c1f163dd7" +
-				"a02a62847bef31d65a0c3e2afaf8bf5413e610a2a4369f55d2f36ef4beaf7251" +
-				"a0c6d50c132576d2dedc4498e2ca1e10c648088384d885a687992c279059f032",
+			name:      "real-shaped device id",
+			callsSeed: 987654321, deviceID: "0123456789abcdef",
+			want: "b190672fd7e9d66b4ef889882dd6ec5408bba97444058e8f91c8375604ac00df" +
+				"a048ce53547b9932377fd5c0b461ff8426ed158d820116e02fb569f6fb40acd2" +
+				"7f7ca0ff1199d83c9f1a39e7b3481d4a8f70d8fef28d4be83cd92755f7349d01",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ChatCacheFingerprint(tc.digests.Signature, tc.digests.Dex, tc.digests.So, tc.callsSeed, tc.deviceID)
+			got := ChatCacheFingerprint(def.Signature, def.Dex, def.So, tc.callsSeed, tc.deviceID)
 			if len(got) != FingerprintSize {
 				t.Fatalf("length = %d, want %d", len(got), FingerprintSize)
 			}
@@ -100,44 +94,18 @@ func TestDefaultBuildIsInTheTable(t *testing.T) {
 	}
 }
 
-// Every ABI in the table must be complete: a missing entry would silently fall
-// back to the default build's digests for a config that named a real arch.
-func TestEveryBuildCoversEveryABI(t *testing.T) {
-	abis := []string{"arm64-v8a", "armeabi-v7a", "x86", "x86_64"}
-	for version := range apkBuilds {
-		for _, abi := range abis {
-			d, ok := DigestsFor(version, abi)
-			if !ok {
-				t.Errorf("%s has no digests for %s", version, abi)
-				continue
-			}
-			if len(d.So) != 32 {
-				t.Errorf("%s/%s so digest is %d bytes", version, abi, len(d.So))
-			}
+// The table is ARM64-only, exactly like kolibri-sdk's android_build_inputs: the
+// native-library digest is per ABI and only arm64-v8a is known for 26.45.0. Any
+// other ABI must read as unknown, never as another ABI's digest.
+func TestOnlyArm64IsKnown(t *testing.T) {
+	d, ok := DigestsFor(DefaultAppVersion, "arm64-v8a")
+	if !ok || len(d.So) != 32 {
+		t.Fatalf("arm64-v8a: ok=%v so=%d bytes", ok, len(d.So))
+	}
+	for _, abi := range []string{"armeabi-v7a", "x86", "x86_64"} {
+		if _, ok := DigestsFor(DefaultAppVersion, abi); ok {
+			t.Errorf("%s reported as known — no digest exists for it", abi)
 		}
-	}
-}
-
-// Only the .so block may differ between ABIs of one build: signature and dex are
-// per-release, not per-ABI.
-func TestABIChangesOnlyTheSoBlock(t *testing.T) {
-	arm64, _ := DigestsFor(DefaultAppVersion, "arm64-v8a")
-	x86, _ := DigestsFor(DefaultAppVersion, "x86_64")
-
-	if !bytes.Equal(arm64.Signature, x86.Signature) || !bytes.Equal(arm64.Dex, x86.Dex) {
-		t.Fatal("signature/dex differ across ABIs of one build")
-	}
-	if bytes.Equal(arm64.So, x86.So) {
-		t.Fatal("so digest is identical across ABIs — table is likely wrong")
-	}
-
-	a := ChatCacheFingerprint(arm64.Signature, arm64.Dex, arm64.So, 42, "dev")
-	b := ChatCacheFingerprint(x86.Signature, x86.Dex, x86.So, 42, "dev")
-	if !bytes.Equal(a[:64], b[:64]) {
-		t.Error("first two blocks changed with the ABI")
-	}
-	if bytes.Equal(a[64:], b[64:]) {
-		t.Error("third block did not change with the ABI")
 	}
 }
 
@@ -154,16 +122,16 @@ func TestDigestsForUnknownBuild(t *testing.T) {
 }
 
 // fingerprintFor must follow the config, and fall back audibly rather than
-// failing when the config names a build we have no digests for.
+// failing when the config names a build or ABI we have no digests for.
 func TestFingerprintForFollowsConfig(t *testing.T) {
 	cfg := testConfig()
 	cfg.UserAgent.AppVersion = DefaultAppVersion
-	cfg.UserAgent.Arch = "x86_64"
+	cfg.UserAgent.Arch = "arm64-v8a"
 
-	d, _ := DigestsFor(DefaultAppVersion, "x86_64")
+	d, _ := DigestsFor(DefaultAppVersion, "arm64-v8a")
 	want := ChatCacheFingerprint(d.Signature, d.Dex, d.So, 99, cfg.DeviceID)
 	if got := fingerprintFor(cfg, 99); !bytes.Equal(got, want) {
-		t.Error("fingerprintFor ignored userAgent.arch")
+		t.Error("fingerprintFor ignored the config's build")
 	}
 
 	// Unknown version → default digests, still a well-formed fingerprint.
@@ -176,8 +144,18 @@ func TestFingerprintForFollowsConfig(t *testing.T) {
 		t.Error("unknown version did not fall back to the default build")
 	}
 
-	// Empty arch is treated as the default ABI, not as unknown.
+	// An ABI without digests falls back the same way, and login then skips the
+	// fingerprint instead of sending a contradicting one.
 	cfg.UserAgent.AppVersion = DefaultAppVersion
+	cfg.UserAgent.Arch = "x86_64"
+	if !bytes.Equal(fingerprintFor(cfg, 99), Fingerprint(99, cfg.DeviceID)) {
+		t.Error("unknown arch did not fall back to the default build")
+	}
+	if cfg.sendFingerprint(99) {
+		t.Error("login would send a fingerprint for an ABI with no digests")
+	}
+
+	// Empty arch is treated as the default ABI, not as unknown.
 	cfg.UserAgent.Arch = ""
 	if !bytes.Equal(fingerprintFor(cfg, 99), Fingerprint(99, cfg.DeviceID)) {
 		t.Error("empty arch did not default to " + DefaultArch)

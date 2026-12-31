@@ -18,15 +18,18 @@ import (
 // claims. Sending a fingerprint that contradicts the announced version is worse
 // than sending none, which is why the digests live in a table keyed by both.
 //
-// Digest source: https://hashes.pymax.org/versions.json
-//   signature = certificate_meta_sha256   dex = dex_meta_sha256
-//   so        = so_meta_sha256[arch]
+// Digest source for 26.45.0: kolibri-sdk, tests/fixtures/profiles/
+// android-26.45.0-release.json (RuStore build 6960, ru.oneme.app). The SDK pins
+// ARM64 only, so this table does too: an ABI without a digest has no
+// fingerprint, and sendFingerprint then drops it rather than guess.
+//   signature = certificate sha256   dex = classes dex sha256
+//   so        = native library sha256 (arm64-v8a)
 
 // DefaultAppVersion is the MAX build this package impersonates by default;
 // DefaultBuildNumber is its buildNumber, which userAgent must report to match.
 const (
-	DefaultAppVersion  = "26.23.2"
-	DefaultBuildNumber = 6779
+	DefaultAppVersion  = "26.45.0"
+	DefaultBuildNumber = 6960
 	DefaultArch        = "arm64-v8a"
 )
 
@@ -47,14 +50,11 @@ type apkBuild struct {
 // apkBuilds holds the releases this package can impersonate. Adding one is a
 // copy of the matching entry from the digest list above — no other change.
 var apkBuilds = map[string]apkBuild{
-	"26.23.2": {
-		buildNumber: 6779,
-		dex:         "38cff46f392dc1734c308be011c2f0d8da152a390b41063dbb2c913e3032f4b3",
+	"26.45.0": {
+		buildNumber: 6960,
+		dex:         "675258d5a39dd159bd84fa08bbbb826638717515328afe611df6215218bca7f2",
 		so: map[string]string{
-			"arm64-v8a":   "634ecc42b246784d975f180b4fecf903df235cdf0476da47163a85630eb1a6a8",
-			"armeabi-v7a": "042220bdd481a280d2c1f4f6827f0e4fab7bca61e5af0f6035a0d191aed1350c",
-			"x86":         "deffe34d2a9d83584e02cbb3f22ba5a6dbe1b065dbc8a8ea8ca908dae865c5f6",
-			"x86_64":      "251b88c27a1c055f27adc110e44a75a1c60408b0d5e20e3844f816aa227212a3",
+			"arm64-v8a": "c786c1cc1da182d8770663d784915432847821ef8101cf3bc4cd9f0eeffd5789",
 		},
 	},
 }

@@ -87,7 +87,7 @@ DEV=$(ip route show default | awk '/default/{print $5; exit}')
 # TURN-рёбра провайдера: MAX — 155.212.0.0/16, WB — 176.101.92.0/24
 ip route add 155.212.0.0/16 via $GW dev $DEV
 ip route add <VPS_IP>/32 via $GW dev $DEV     # если сервер за интернетом
-# плюс /32 к API-хосту минта (api2.oneme.ru для MAX)
+# плюс /32 к API-хосту минта (api.oneme.ru для MAX)
 ```
 
 (Запускать после `wg-quick up`, либо положить в `PostUp`/`PostDown`.)
