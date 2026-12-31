@@ -44,7 +44,33 @@ var (
 	SendErrors  atomic.Int64
 	MaxSendSize atomic.Int64
 	BigSends    atomic.Int64 // payloads > 1280 bytes
+	HugeSends   atomic.Int64 // payloads > 1300 bytes (also counted in BigSends)
 )
+
+// ResetStats zeroes the wire counters. They are process-wide, so a transport
+// start resets them: otherwise the numbers would mix every earlier connection.
+func ResetStats() {
+	SentPackets.Store(0)
+	SendErrors.Store(0)
+	MaxSendSize.Store(0)
+	BigSends.Store(0)
+	HugeSends.Store(0)
+}
+
+// recordSize tracks the size of one outgoing payload. The relay is believed to
+// forward ChannelData up to ~1280 bytes cleanly and drop it above ~1300, so the
+// two thresholds are counted separately (see media.maxPaddedWire).
+func recordSize(n int) {
+	if int64(n) > MaxSendSize.Load() {
+		MaxSendSize.Store(int64(n))
+	}
+	if n > 1280 {
+		BigSends.Add(1)
+	}
+	if n > 1300 {
+		HugeSends.Add(1)
+	}
+}
 
 const magicCookie = 0x2112A442
 
@@ -365,12 +391,7 @@ func channelData(channel uint16, data []byte) []byte {
 
 // Send relays data to the bound peer (server) via ChannelData.
 func (a *Alloc) Send(data []byte) error {
-	if int64(len(data)) > MaxSendSize.Load() {
-		MaxSendSize.Store(int64(len(data)))
-	}
-	if len(data) > 1280 {
-		BigSends.Add(1)
-	}
+	recordSize(len(data))
 	err := a.tr.write(channelData(a.channel, data))
 	if err != nil {
 		SendErrors.Add(1)

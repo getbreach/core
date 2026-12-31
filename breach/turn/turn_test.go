@@ -28,3 +28,23 @@ func TestErrorCodeNonResponseError(t *testing.T) {
 		t.Fatalf("ErrorCode(nil) = %d, want 0", got)
 	}
 }
+
+func TestRecordSizeThresholds(t *testing.T) {
+	ResetStats()
+	for _, n := range []int{100, 1280, 1281, 1300, 1301, 1400} {
+		recordSize(n)
+	}
+	if got := BigSends.Load(); got != 4 { // 1281, 1300, 1301, 1400
+		t.Fatalf("BigSends = %d, want 4", got)
+	}
+	if got := HugeSends.Load(); got != 2 { // 1301, 1400
+		t.Fatalf("HugeSends = %d, want 2", got)
+	}
+	if got := MaxSendSize.Load(); got != 1400 {
+		t.Fatalf("MaxSendSize = %d, want 1400", got)
+	}
+	ResetStats()
+	if BigSends.Load() != 0 || HugeSends.Load() != 0 || MaxSendSize.Load() != 0 || SentPackets.Load() != 0 {
+		t.Fatal("ResetStats left counters set")
+	}
+}

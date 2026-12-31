@@ -243,6 +243,7 @@ func launch(co *core, wgListen, dns string, p Protector, logf func(string), l Lo
 		},
 	}
 
+	turn.ResetStats()
 	co.logf = logf
 	activeCore.Store(co) // expose live count during the blocking buildPool
 	if err := co.start(wgListen); err != nil {
@@ -303,6 +304,8 @@ type tunnelDiag struct {
 	TurnSendErr  int64 `json:"turnSendErr"`
 	TurnMaxSend  int64 `json:"turnMaxSend"`
 	TurnBigSends int64 `json:"turnBigSends"`
+	// Payloads above 1300 bytes: where the relay is believed to start dropping.
+	TurnHugeSends int64 `json:"turnHugeSends"`
 }
 
 type streamDiag struct {
@@ -368,6 +371,7 @@ func (t *Tunnel) Diag() string {
 		TurnSendErr:       turn.SendErrors.Load(),
 		TurnMaxSend:       turn.MaxSendSize.Load(),
 		TurnBigSends:      turn.BigSends.Load(),
+		TurnHugeSends:     turn.HugeSends.Load(),
 	}
 	b, err := json.Marshal(out)
 	if err != nil {
