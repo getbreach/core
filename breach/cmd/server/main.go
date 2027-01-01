@@ -12,6 +12,9 @@ import (
 	"log"
 	"net"
 	"os"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -307,8 +310,18 @@ func main() {
 		for range time.Tick(time.Second) {
 			s.mu.Lock()
 			np, ng := len(s.peers), len(s.groups)
+			// Age (ms) of the last packet of ANY kind (keepalive included) from each
+			// allocation: tells a dead path (all ages climbing) from a quiet one.
+			now := time.Now().UnixNano()
+			ages := make([]string, 0, np)
+			for _, p := range s.peers {
+				if ts := p.seen.Load(); ts > 0 {
+					ages = append(ages, strconv.FormatInt((now-ts)/1e6, 10))
+				}
+			}
 			s.mu.Unlock()
-			line := fmt.Sprintf("[stat] dataRx=%d txData=%d streams=%d clients=%d", rxCount.Load(), txCount.Load(), np, ng)
+			sort.Strings(ages)
+			line := fmt.Sprintf("[stat] dataRx=%d txData=%d streams=%d clients=%d age_ms=[%s]", rxCount.Load(), txCount.Load(), np, ng, strings.Join(ages, ","))
 			if sl.TTY() {
 				sl.Set(line)
 			} else {
