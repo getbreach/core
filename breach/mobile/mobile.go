@@ -124,8 +124,8 @@ func startMAX(configJSON string, p Protector, logf func(string), l Logger) (*Tun
 	if err != nil {
 		return nil, err
 	}
-	logf(fmt.Sprintf("transport starting: provider=max server=%s mouth=%s streams=%d mints=%d mintMode=%s",
-		server, wgListen, mc.Streams, mc.Mints, mc.MintMode))
+	logf(fmt.Sprintf("transport starting: provider=max direct=%t server=%s mouth=%s streams=%d mints=%d mintMode=%s",
+		mc.Direct, server, wgListen, mc.Streams, mc.Mints, mc.MintMode))
 	co := newCore(mc, peer)
 	return launch(co, wgListen, mc.DNS, p, logf, l)
 }

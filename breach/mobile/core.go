@@ -25,8 +25,19 @@ import (
 
 const diagEventLimit = 64
 
+// relay is one datagram channel to the exit: a TURN allocation (*turn.Alloc) or,
+// in direct mode, a plain UDP socket (*turn.Direct).
+type relay interface {
+	Send(data []byte) error
+	In() <-chan []byte
+	Keepalive() error
+	Close()
+	Deallocate()
+	NetConn() net.Conn
+}
+
 type stream struct {
-	a            *turn.Alloc
+	a            relay
 	sess         *media.Session // nil in raw mode
 	raw          bool
 	refreshFails int
@@ -192,6 +203,7 @@ type core struct {
 	turnTransport string            // default client<->relay transport; creds.Transport wins
 	peer          *net.UDPAddr
 	raw           bool // bare ChannelData to a stock UDP server; see maxproto.Config.Raw
+	direct        bool // straight UDP to the exit, no TURN relay and no MAX account; see maxproto.Config.Direct
 	nStreams      int
 	nMints        int
 	ka            time.Duration
@@ -268,6 +280,10 @@ func newCore(cfg *maxproto.Config, peer *net.UDPAddr) *core {
 		// One allocation: a second one would reach the server from another source
 		// port, i.e. as a separate QUIC connection, and nothing would merge them.
 		c.raw, c.nStreams, c.nMints = true, 1, 1
+	}
+	if cfg.Direct {
+		// No MAX account and no per-account throttle to spread across: one "mint".
+		c.direct, c.nMints = true, 1
 	}
 	c.ka = clampKeepalive(cfg.KeepaliveMs)
 	c.p.chunk = clampStripe(cfg.Stripe)
@@ -445,6 +461,10 @@ func (c *core) buildPool(freshMint bool) time.Time {
 		return time.Time{}
 	}
 	defer c.buildMu.Unlock()
+	if c.direct {
+		c.buildPoolDirect()
+		return time.Time{}
+	}
 	c.log("building allocation pool (freshMint=%t)", freshMint)
 	earliest := time.Time{}
 	var newStreams []*stream
@@ -656,7 +676,64 @@ func (c *core) buildPool(freshMint bool) time.Time {
 	return earliest
 }
 
+// directCreds is the placeholder "credential" of a direct pool: replenish()
+// needs a non-empty list to reopen dead streams, but there is nothing to mint.
+var directCreds = []*maxproto.Creds{{TurnHosts: []string{"direct"}}}
+
+// buildPoolDirect opens nStreams sockets straight to the exit. No minting, no
+// credential expiry (credsExpiry stays 0, so remintLoop never fires).
+func (c *core) buildPoolDirect() {
+	c.log("building direct pool: %d stream(s) to %s", c.nStreams, c.peer)
+	var mu sync.Mutex
+	var opened []*stream
+	var wg sync.WaitGroup
+	for i := 0; i < c.nStreams; i++ {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s, err := c.openOne(directCreds[0], idx)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			opened = append(opened, s)
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	c.credsMu.Lock()
+	c.creds = directCreds
+	c.credsMu.Unlock()
+	c.targetAllocs.Store(int64(c.nStreams))
+	if len(opened) > 0 {
+		for _, old := range c.p.set(opened) {
+			old.close()
+		}
+		for _, s := range opened {
+			c.activate(s)
+		}
+		c.log("direct pool activated: %d stream(s)", len(opened))
+	}
+	c.updateHealthyCount()
+	c.wakeReconciler()
+}
+
 func (c *core) openOne(creds *maxproto.Creds, i int) (*stream, error) {
+	if c.direct {
+		d, err := turn.NewDirect(c.peer)
+		if err != nil {
+			c.setErr("direct socket: %v", err)
+			return nil, err
+		}
+		sess, err := media.Client(d.NetConn())
+		if err != nil {
+			c.setErr("dtls (direct %s): %v", c.peer, err)
+			d.Close()
+			return nil, err
+		}
+		return &stream{a: d, sess: sess, createdAt: time.Now(), done: make(chan struct{})}, nil
+	}
 	hosts := creds.TurnHosts
 	if len(hosts) == 0 {
 		return nil, fmt.Errorf("credential has no TURN hosts")

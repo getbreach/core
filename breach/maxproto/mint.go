@@ -114,6 +114,12 @@ type Config struct {
 	// striping and no media keepalive. Server is then the real peer.
 	Raw bool `json:"raw,omitempty"`
 
+	// Direct connects to the breach exit straight over UDP instead of through a
+	// MAX TURN relay: the same DTLS-SRTP session, keepalive and striping, but no
+	// relay hop and no MAX account (so no token/deviceId is needed and nothing is
+	// minted). Server must be reachable on its UDP port. Mutually exclusive with Raw.
+	Direct bool `json:"direct,omitempty"`
+
 	// Optional: directory to cache minted TURN creds per account. When set, a
 	// reconnect within the ~8h cred TTL reuses cached creds instead of minting
 	// (no MAX group-call/conference). Empty = always mint.
@@ -219,6 +225,12 @@ func ParseConfig(data []byte) (*Config, error) {
 	}
 	if c.TurnTransport != "auto" && c.TurnTransport != "udp" && c.TurnTransport != "tcp" {
 		return nil, fmt.Errorf("config: turnTransport must be \"auto\", \"udp\" or \"tcp\"")
+	}
+	if c.Direct && c.Raw {
+		return nil, fmt.Errorf("config: direct and raw cannot be combined")
+	}
+	if c.Direct {
+		return &c, nil // no MAX identity needed: nothing is minted
 	}
 	if len(c.Accounts) > 0 {
 		for i, a := range c.Accounts {

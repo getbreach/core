@@ -17,8 +17,20 @@ func (a *Alloc) NetConn() net.Conn {
 	return &allocConn{a: a, done: make(chan struct{})}
 }
 
+// packetRelay is what allocConn needs from a datagram channel to the server: a
+// TURN allocation, or a direct UDP socket.
+type packetRelay interface {
+	Send(data []byte) error
+	In() <-chan []byte
+	localAddr() net.Addr
+	remoteAddr() net.Addr
+}
+
+func (a *Alloc) localAddr() net.Addr  { return a.tr.localAddr() }
+func (a *Alloc) remoteAddr() net.Addr { return a.tr.remoteAddr() }
+
 type allocConn struct {
-	a    *Alloc
+	a    packetRelay
 	mu   sync.Mutex
 	rdl  time.Time
 	done chan struct{}
@@ -67,8 +79,8 @@ func (c *allocConn) Close() error {
 	return nil
 }
 
-func (c *allocConn) LocalAddr() net.Addr  { return c.a.tr.localAddr() }
-func (c *allocConn) RemoteAddr() net.Addr { return c.a.tr.remoteAddr() }
+func (c *allocConn) LocalAddr() net.Addr  { return c.a.localAddr() }
+func (c *allocConn) RemoteAddr() net.Addr { return c.a.remoteAddr() }
 
 func (c *allocConn) SetReadDeadline(t time.Time) error {
 	c.mu.Lock()
